@@ -1,6 +1,9 @@
 name: Build Desktop
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       publish:
@@ -35,6 +38,9 @@ jobs:
           - os: windows-latest
             platform: win
             arch: x64
+          - os: windows-latest
+            platform: win
+            arch: arm64
           - os: ubuntu-latest
             platform: linux
             arch: x64
@@ -159,7 +165,7 @@ jobs:
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
 
-          if [ "${{ inputs.publish }}" = "true" ]; then
+          if [ "${{ inputs.publish }}" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
             cd desktop && npx electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish always
           else
             cd desktop && npx electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
@@ -242,7 +248,7 @@ jobs:
 
       # macOS: replace pre-notarization DMGs on GitHub Release with notarized+stapled versions
       - name: Re-upload notarized DMGs to release
-        if: matrix.platform == 'mac' && inputs.sign_mac == true && inputs.publish == true
+        if: matrix.platform == 'mac' && inputs.sign_mac == true && (inputs.publish == true || github.event_name == 'push')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -273,7 +279,7 @@ jobs:
 
   # After all platforms finish: upload to CDN mirrors + finalize GitHub Release
   finalize:
-    if: inputs.publish
+    if: inputs.publish || github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     steps:

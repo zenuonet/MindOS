@@ -61,5 +61,5 @@ linux:
 
 publish:
   provider: github
-  owner: GeminiLight
+  owner: zenozhg
   repo: MindOS

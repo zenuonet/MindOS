@@ -1,0 +1,96 @@
+name: Sync Upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'zenozhg/MindOS'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Sync from upstream main
+        env:
+          UPSTREAM_REPO: https://github.com/GeminiLight/MindOS.git
+        run: |
+          set -euo pipefail
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch upstream main
+          git fetch origin main
+
+          git checkout main
+          git reset --hard origin/main
+
+          # Prefer upstream when merge conflicts happen; we'll re-apply our customizations below.
+          git merge -X theirs --no-edit upstream/main || {
+            echo 'Merge failed; showing status for diagnosis.'
+            git status --short
+            exit 1
+          }
+
+      - name: Re-apply fork-specific release settings
+        run: |
+          python <<'PY'
+          from pathlib import Path
+
+          workflow = Path('.github/workflows/build-desktop.yml')
+          text = workflow.read_text()
+
+          old_on = "on:\n  workflow_dispatch:\n    inputs:\n      publish:\n        description: 'Publish to GitHub Releases'\n        type: boolean\n        default: true\n      tag:\n        description: 'Tag to build (for release name, e.g. desktop-v0.1.0)'\n        type: string\n        required: false\n        default: ''\n      sign_mac:\n        description: 'Sign and notarize macOS builds'\n        type: boolean\n        default: true\n"
+          new_on = "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n    inputs:\n      publish:\n        description: 'Publish to GitHub Releases'\n        type: boolean\n        default: true\n      tag:\n        description: 'Tag to build (for release name, e.g. desktop-v0.1.0)'\n        type: string\n        required: false\n        default: ''\n      sign_mac:\n        description: 'Sign and notarize macOS builds'\n        type: boolean\n        default: true\n"
+          if old_on not in text and "push:\n    branches:\n      - main\n  workflow_dispatch:" not in text:
+              raise SystemExit('Could not find workflow trigger block to patch')
+          text = text.replace(old_on, new_on)
+
+          win_x64 = "          - os: windows-latest\n            platform: win\n            arch: x64\n"
+          win_arm64 = win_x64 + "          - os: windows-latest\n            platform: win\n            arch: arm64\n"
+          if win_arm64 not in text:
+              if win_x64 not in text:
+                  raise SystemExit('Could not find Windows x64 matrix entry to extend')
+              text = text.replace(win_x64, win_arm64)
+
+          workflow.write_text(text)
+
+          eb = Path('desktop/electron-builder.yml')
+          eb_text = eb.read_text()
+          old_publish = "publish:\n  provider: github\n  owner: GeminiLight\n  repo: MindOS\n"
+          new_publish = "publish:\n  provider: github\n  owner: zenozhg\n  repo: MindOS\n"
+          if old_publish in eb_text:
+              eb_text = eb_text.replace(old_publish, new_publish)
+          elif new_publish not in eb_text:
+              raise SystemExit('Could not find publish block to patch')
+          eb.write_text(eb_text)
+          PY
+
+      - name: Commit and push if changed
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo 'No upstream changes or fork patch updates; nothing to push.'
+            exit 0
+          fi
+
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          git add .github/workflows/build-desktop.yml .github/workflows/sync-upstream.yml desktop/electron-builder.yml
+          git commit -m "chore: sync upstream main @ ${UPSTREAM_SHA}"
+          git push origin main
